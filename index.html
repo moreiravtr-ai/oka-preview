@@ -39,6 +39,7 @@
 </div>
 <script>
 const API = 'https://api.github.com/repos/moreiravtr-ai/oka-recibos/contents/recibos?ref=main';
+const COMMITS = 'https://api.github.com/repos/moreiravtr-ai/oka-recibos/commits?per_page=100';
 const RAW = 'https://raw.githubusercontent.com/moreiravtr-ai/oka-recibos/main/recibos/';
 const lista = document.getElementById('lista');
 const busca = document.getElementById('busca');
@@ -89,7 +90,7 @@ function renderizar(filtro){
     });
     lista.appendChild(div);
   }
-  contagem.textContent = n + ' recibo(s)' + (f ? ' para "' + filtro + '"' : '') + ' · do mais novo ao mais antigo';
+  contagem.textContent = n + ' recibo(s)' + (f ? ' para "' + filtro + '"' : '') + ' · ordem de trabalho (data do commit), mais novo primeiro';
 }
 
 async function carregarCorpo(r, div){
@@ -108,36 +109,63 @@ async function carregarCorpo(r, div){
   }
 }
 
+function formataData(iso){
+  if (!iso) return '';
+  const d = new Date(iso);
+  const dd = String(d.getDate()).padStart(2,'0');
+  const mm = String(d.getMonth()+1).padStart(2,'0');
+  const aa = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2,'0');
+  const mi = String(d.getMinutes()).padStart(2,'0');
+  return dd + '/' + mm + '/' + aa + ' ' + hh + 'h' + mi;
+}
+
 async function init(){
   try {
-    const resp = await fetch(API);
-    if (resp.status === 403) throw new Error('limite de consultas do GitHub; tente de novo em alguns minutos');
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const json = await resp.json();
+    const [respLista, respCommits] = await Promise.all([
+      fetch(API),
+      fetch(COMMITS).catch(() => null)
+    ]);
+    if (respLista.status === 403) throw new Error('limite de consultas do GitHub; tente de novo em alguns minutos');
+    if (!respLista.ok) throw new Error('HTTP ' + respLista.status);
+    const json = await respLista.json();
     const arquivos = json.filter(x => x.name.endsWith('.md'));
+
+    // data de trabalho por bloco: o commit cuja mensagem começa com o ID
+    const datas = {};
+    if (respCommits && respCommits.ok){
+      const commits = await respCommits.json();
+      for (const c of commits){
+        const msg = (c.commit && c.commit.message || '').split('\n')[0];
+        const m = msg.match(/^\s*([A-Z]-\d+[a-z]?|\d{3})\b/i);
+        if (!m) continue;
+        const id = m[1].toUpperCase();
+        const quando = (c.commit && (c.commit.committer && c.commit.committer.date || c.commit.author && c.commit.author.date)) || '';
+        if (quando && (!datas[id] || quando > datas[id])) datas[id] = quando;
+      }
+    }
+
     const rotulo = n => {
       const m = n.match(/^([A-Z]-\d+[a-z]?|\d{3})/i);
       return m ? m[1].toUpperCase() : 'REC';
     };
-    const dataDe = n => {
-      const m = n.match(/(\d{4})-(\d{2})-(\d{2})/);
-      return m ? m[3] + '/' + m[2] + '/' + m[1] : '';
-    };
-    // ordem: número de bloco desc (F-36 antes de F-35), PONTE/000 no fim
-    const chave = n => {
-      const m = n.match(/^([A-Z])-(\d+)([a-z]?)/i);
-      if (m) return [1, m[1].toUpperCase(), parseInt(m[2],10), (m[3]||'').charCodeAt(0)||0];
-      const d = n.match(/^(\d{3})/);
-      if (d) return [0, '', parseInt(d[1],10), 0];
-      return [2, n, 0, 0];
-    };
-    arquivos.sort((a,b) => {
-      const ka = chave(a.name), kb = chave(b.name);
-      if (ka[1] !== kb[1]) return ka[1] < kb[1] ? 1 : -1; // letra desc (F antes de D)
-      if (ka[2] !== kb[2]) return kb[2] - ka[2];
-      return kb[3] - ka[3];
+
+    recibos = arquivos.map(a => ({
+      nome: a.name,
+      rotulo: rotulo(a.name),
+      titulo: a.name.replace(/\.md$/,'').replace(/-/g,' '),
+      data: '',
+      quando: datas[rotulo(a.name)] || '',
+      corpo: null
+    }));
+    // mais novo primeiro (data do commit); sem data vai para o fim, pela ordem do nome
+    recibos.sort((a,b) => {
+      if (a.quando && b.quando) return a.quando < b.quando ? 1 : (a.quando > b.quando ? -1 : 0);
+      if (a.quando) return -1;
+      if (b.quando) return 1;
+      return a.nome < b.nome ? 1 : -1;
     });
-    recibos = arquivos.map(a => ({ nome: a.name, rotulo: rotulo(a.name), titulo: a.name.replace(/\.md$/,'').replace(/-/g,' '), data: dataDe(a.name), corpo: null }));
+    for (const r of recibos) r.data = formataData(r.quando);
     renderizar('');
     document.getElementById('quando').textContent = 'agora';
   } catch (e) {
